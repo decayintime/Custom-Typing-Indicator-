@@ -9,6 +9,7 @@ const DEFAULT_CONFIG = {
   font: 'bubbly', // 'default' | 'bubbly' | 'soft' | 'handwritten' | 'pixel' | 'dreamy'
   status: 'typing',
   customStatus: '',
+  positionOffset: 124, // sits cleanly above the composer bar
   scale: 0.9, // 0.7 to 1.25
   perChar: {},
 };
@@ -87,6 +88,10 @@ function loadConfig() {
       ...saved,
       emojis: Array.isArray(saved.emojis) && saved.emojis.length === 3 ? saved.emojis : [...DEFAULT_CONFIG.emojis],
       font: FONT_STYLES[saved.font] ? saved.font : DEFAULT_CONFIG.font,
+      positionOffset:
+        typeof saved.positionOffset === 'number' && saved.positionOffset >= 90
+          ? saved.positionOffset
+          : DEFAULT_CONFIG.positionOffset,
       scale: typeof saved.scale === 'number' ? saved.scale : DEFAULT_CONFIG.scale,
       perChar: saved.perChar && typeof saved.perChar === 'object' ? saved.perChar : {},
     };
@@ -133,73 +138,11 @@ function sanitizeEmoteInput(raw, fallback = '•') {
   return Array.from(trimmed)[0] || fallback;
 }
 
-// Finds Lumiverse's native "..." loading dots inside the generating message card
-function findNativeDots() {
-  const skip = '.dti-panel, .dti-inline, header, nav, button, [role="dialog"]';
-
-  // 1. Check 3-dot containers (measures the 3 dots directly, ignoring full-width flex wrappers)
-  const dotContainers = Array.from(document.querySelectorAll('div, span, p')).filter((el) => {
-    if (el.closest(skip)) return false;
-    if (el.children.length !== 3) return false;
-    if (el.textContent.trim() !== '') return false;
-
-    const rects = Array.from(el.children).map((c) => c.getBoundingClientRect());
-    const allTiny = rects.every(
-      (r) => r.width >= 2 && r.width <= 16 && r.height >= 2 && r.height <= 16
-    );
-    if (!allTiny) return false;
-
-    const spanX = Math.max(...rects.map((r) => r.right)) - Math.min(...rects.map((r) => r.left));
-    const spanY = Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top));
-    if (spanX > 80 || spanY > 28) return false;
-
-    return Array.from(el.children).every((child) => {
-      const cs = getComputedStyle(child);
-      const isRound = parseFloat(cs.borderRadius) >= 2 || cs.borderRadius.includes('%');
-      const isAnimated = cs.animationName && cs.animationName !== 'none';
-      return isRound || isAnimated;
-    });
-  });
-
-  if (dotContainers.length) {
-    dotContainers.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
-    return dotContainers[0];
-  }
-
-  // 2. Fallback: SVG with 3 circles
-  const svgs = Array.from(document.querySelectorAll('svg')).filter((svg) => {
-    if (svg.closest(skip)) return false;
-    const r = svg.getBoundingClientRect();
-    return r.width > 0 && r.width <= 80 && r.height <= 40 && svg.querySelectorAll('circle').length === 3;
-  });
-  if (svgs.length) {
-    svgs.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
-    return svgs[0];
-  }
-
-  // 3. Fallback: literal "..." or "•••" text node
-  const textDots = Array.from(document.querySelectorAll('div, span, p')).filter((el) => {
-    if (el.closest(skip) || el.children.length > 0) return false;
-    const t = el.textContent.trim();
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && (t === '...' || t === '•••' || t === '…');
-  });
-  if (textDots.length) {
-    textDots.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
-    return textDots[0];
-  }
-
-  return null;
-}
-
 export function setup(ctx) {
   let config = loadConfig();
   let isGenerating = false;
   let activeCharName = 'Character';
   let statusNotice = '';
-
-  let hiddenNativeEl = null;
-  let inlineEl = null;
 
   let fontLink = document.getElementById(FONT_LINK_ID);
   if (!fontLink) {
@@ -266,24 +209,38 @@ export function setup(ctx) {
   }
 
   const removeStyle = ctx.dom.addStyle(`
-    .dti-native-hidden {
-      display: none !important;
-    }
-    .dti-inline {
+    .dti-float {
+      position: fixed;
+      left: 50%;
+      bottom: ${config.positionOffset}px;
+      transform: translateX(-50%) translateY(4px);
       display: inline-flex;
       align-items: center;
-      padding: 2px 0;
+      padding: 2px 6px;
+      background: transparent;
+      border: none;
+      box-shadow: none;
       color: var(--lumiverse-text, #e6e8ee);
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85), 0 0 2px rgba(0, 0, 0, 0.9);
       line-height: 1.25;
-      vertical-align: middle;
+      z-index: 44;
       pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 160ms ease, transform 160ms ease, visibility 160ms ease;
+      max-width: calc(100vw - 24px);
+    }
+    .dti-float.is-visible {
+      opacity: 1;
+      visibility: visible;
+      transform: translateX(-50%) translateY(0);
     }
     .dti-inner {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       transform: scale(var(--dti-scale, 0.9));
-      transform-origin: left center;
+      transform-origin: center center;
       white-space: nowrap;
     }
     .dti-emojis {
@@ -309,9 +266,10 @@ export function setup(ctx) {
       object-fit: contain;
       display: block;
       border-radius: 3px;
+      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
     }
     .dti-text {
-      opacity: 0.9;
+      opacity: 0.92;
     }
     .dti-text strong {
       font-weight: 600;
@@ -364,7 +322,7 @@ export function setup(ctx) {
     .dti-preview-box {
       display: flex;
       align-items: center;
-      justify-content: flex-start;
+      justify-content: center;
       min-height: 44px;
       padding: 8px 14px;
       border-radius: 12px;
@@ -467,63 +425,30 @@ export function setup(ctx) {
     }
   `);
 
-  function clearInlineIndicator() {
-    if (hiddenNativeEl) {
-      hiddenNativeEl.classList.remove('dti-native-hidden');
-      hiddenNativeEl = null;
-    }
-    if (inlineEl) {
-      inlineEl.remove();
-      inlineEl = null;
-    }
-  }
+  const floatHost = ctx.dom.inject('body', `<div class="dti-float" role="status" aria-live="polite"></div>`);
+  const floatEl = floatHost?.querySelector('.dti-float') || ctx.dom.query('.dti-float');
 
-  function mountInlineIndicator() {
+  function refreshIndicator() {
+    if (!floatEl) return;
+    floatEl.style.bottom = `${config.positionOffset}px`;
     if (!config.enabled || !isGenerating) {
-      clearInlineIndicator();
+      floatEl.classList.remove('is-visible');
       return;
     }
-
-    if (hiddenNativeEl && !hiddenNativeEl.isConnected) {
-      clearInlineIndicator();
-    }
-
     const style = getEffectiveStyle(activeCharName);
-
-    if (hiddenNativeEl && inlineEl?.isConnected) {
-      inlineEl.innerHTML = buildIndicatorHtml(activeCharName, style);
-      return;
-    }
-
-    const nativeDots = findNativeDots();
-    if (!nativeDots) return;
-
-    hiddenNativeEl = nativeDots;
-    hiddenNativeEl.classList.add('dti-native-hidden');
-
-    inlineEl = document.createElement('span');
-    inlineEl.className = 'dti-inline';
-    inlineEl.setAttribute('role', 'status');
-    inlineEl.innerHTML = buildIndicatorHtml(activeCharName, style);
-    hiddenNativeEl.insertAdjacentElement('afterend', inlineEl);
+    floatEl.innerHTML = buildIndicatorHtml(activeCharName, style);
+    floatEl.classList.add('is-visible');
   }
-
-  const observer = new MutationObserver(() => {
-    if (isGenerating && config.enabled) {
-      mountInlineIndicator();
-    }
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
 
   const unsubStart = ctx.events.on('GENERATION_STARTED', (payload) => {
     activeCharName = resolveCharName(payload);
     isGenerating = true;
-    mountInlineIndicator();
+    refreshIndicator();
   });
 
   const handleStop = () => {
     isGenerating = false;
-    clearInlineIndicator();
+    refreshIndicator();
   };
   const unsubEnd = ctx.events.on('GENERATION_ENDED', handleStop);
   const unsubStop = ctx.events.on('GENERATION_STOPPED', handleStop);
@@ -628,6 +553,11 @@ export function setup(ctx) {
         </div>
 
         <div>
+          <span class="dti-label">Height Above Composer (${config.positionOffset}px)</span>
+          <input type="range" class="dti-offset" min="60" max="220" step="2" value="${config.positionOffset}" style="width:100%" />
+        </div>
+
+        <div>
           <span class="dti-label">Size (${Math.round(config.scale * 100)}%)</span>
           <input type="range" class="dti-scale" min="0.7" max="1.25" step="0.05" value="${config.scale}" style="width:100%" />
         </div>
@@ -643,7 +573,7 @@ export function setup(ctx) {
         </div>
 
         <div class="dti-note">
-          Replaces the native <strong>•••</strong> loading dots inside the message card while generating.
+          Adjust <strong>Height Above Composer</strong> if you want it tucked closer or higher above your input bar.
         </div>
       </div>
     `;
@@ -652,13 +582,13 @@ export function setup(ctx) {
     const previewBox = root.querySelector('.dti-preview-box');
     const updatePreview = () => {
       if (previewBox) previewBox.innerHTML = buildIndicatorHtml(previewName, config);
-      mountInlineIndicator();
+      refreshIndicator();
     };
 
     root.querySelector('.dti-toggle')?.addEventListener('change', (e) => {
       config.enabled = e.target.checked;
       saveConfig(config);
-      mountInlineIndicator();
+      refreshIndicator();
     });
 
     root.querySelectorAll('.dti-emoji-input').forEach((input) => {
@@ -704,7 +634,7 @@ export function setup(ctx) {
             statusNotice = '';
           }
           renderTab();
-          mountInlineIndicator();
+          refreshIndicator();
         };
         reader.readAsDataURL(file);
       });
@@ -717,7 +647,7 @@ export function setup(ctx) {
         statusNotice = '';
         saveConfig(config);
         renderTab();
-        mountInlineIndicator();
+        refreshIndicator();
       });
     });
 
@@ -732,7 +662,7 @@ export function setup(ctx) {
         config.animation = btn.dataset.anim;
         saveConfig(config);
         renderTab();
-        mountInlineIndicator();
+        refreshIndicator();
       });
     });
 
@@ -746,6 +676,14 @@ export function setup(ctx) {
       config.customStatus = e.target.value;
       saveConfig(config);
       updatePreview();
+    });
+
+    root.querySelector('.dti-offset')?.addEventListener('input', (e) => {
+      config.positionOffset = Number(e.target.value);
+      const label = e.target.previousElementSibling;
+      if (label) label.textContent = `Height Above Composer (${config.positionOffset}px)`;
+      saveConfig(config);
+      refreshIndicator();
     });
 
     root.querySelector('.dti-scale')?.addEventListener('input', (e) => {
@@ -766,7 +704,7 @@ export function setup(ctx) {
       statusNotice = '';
       saveConfig(config);
       renderTab();
-      mountInlineIndicator();
+      refreshIndicator();
     });
 
     root.querySelector('.dti-reset')?.addEventListener('click', () => {
@@ -778,7 +716,7 @@ export function setup(ctx) {
       statusNotice = '';
       saveConfig(config);
       renderTab();
-      mountInlineIndicator();
+      refreshIndicator();
     });
 
     root.querySelector('.dti-save-char')?.addEventListener('click', () => {
@@ -797,7 +735,7 @@ export function setup(ctx) {
         statusNotice = '';
       }
       renderTab();
-      mountInlineIndicator();
+      refreshIndicator();
     });
 
     root.querySelector('.dti-clear-char')?.addEventListener('click', () => {
@@ -805,15 +743,13 @@ export function setup(ctx) {
       statusNotice = '';
       saveConfig(config);
       renderTab();
-      mountInlineIndicator();
+      refreshIndicator();
     });
   }
 
   renderTab();
 
   return () => {
-    observer.disconnect();
-    clearInlineIndicator();
     unsubStart?.();
     unsubEnd?.();
     unsubStop?.();
