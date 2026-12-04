@@ -135,42 +135,58 @@ function sanitizeEmoteInput(raw, fallback = '•') {
 
 // Finds Lumiverse's native "..." loading dots inside the generating message card
 function findNativeDots() {
-  // 1. Check common typing/loading dot class names first
-  const classSelectors = [
-    '[class*="typing-indicator"]',
-    '[class*="typing-dots"]',
-    '[class*="loading-dots"]',
-    '[class*="typingDots"]',
-    '[class*="loadingDots"]',
-    '[data-typing="true"]',
-  ];
-  for (const sel of classSelectors) {
-    const matches = Array.from(document.querySelectorAll(sel)).filter(
-      (el) => !el.closest('.dti-panel, .dti-inline') && el.offsetParent !== null
-    );
-    if (matches.length) return matches[matches.length - 1];
-  }
+  const skip = '.dti-panel, .dti-inline, header, nav, button, [role="dialog"]';
 
-  // 2. Structural fallback: a visible container holding exactly 3 tiny circular dot elements
-  const candidates = Array.from(document.querySelectorAll('div, span')).filter((el) => {
-    if (el.closest('.dti-panel, .dti-inline, header, nav, button, [role="dialog"]')) return false;
+  // 1. Check 3-dot containers (measures the 3 dots directly, ignoring full-width flex wrappers)
+  const dotContainers = Array.from(document.querySelectorAll('div, span, p')).filter((el) => {
+    if (el.closest(skip)) return false;
     if (el.children.length !== 3) return false;
     if (el.textContent.trim() !== '') return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0 || rect.width > 120 || rect.height > 40) return false;
+
+    const rects = Array.from(el.children).map((c) => c.getBoundingClientRect());
+    const allTiny = rects.every(
+      (r) => r.width >= 2 && r.width <= 16 && r.height >= 2 && r.height <= 16
+    );
+    if (!allTiny) return false;
+
+    const spanX = Math.max(...rects.map((r) => r.right)) - Math.min(...rects.map((r) => r.left));
+    const spanY = Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top));
+    if (spanX > 80 || spanY > 28) return false;
 
     return Array.from(el.children).every((child) => {
-      const cRect = child.getBoundingClientRect();
       const cs = getComputedStyle(child);
       const isRound = parseFloat(cs.borderRadius) >= 2 || cs.borderRadius.includes('%');
-      return cRect.width >= 2 && cRect.width <= 14 && cRect.height >= 2 && cRect.height <= 14 && isRound;
+      const isAnimated = cs.animationName && cs.animationName !== 'none';
+      return isRound || isAnimated;
     });
   });
 
-  if (candidates.length) {
-    // Pick the one lowest in the chat (latest message)
-    candidates.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
-    return candidates[0];
+  if (dotContainers.length) {
+    dotContainers.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+    return dotContainers[0];
+  }
+
+  // 2. Fallback: SVG with 3 circles
+  const svgs = Array.from(document.querySelectorAll('svg')).filter((svg) => {
+    if (svg.closest(skip)) return false;
+    const r = svg.getBoundingClientRect();
+    return r.width > 0 && r.width <= 80 && r.height <= 40 && svg.querySelectorAll('circle').length === 3;
+  });
+  if (svgs.length) {
+    svgs.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+    return svgs[0];
+  }
+
+  // 3. Fallback: literal "..." or "•••" text node
+  const textDots = Array.from(document.querySelectorAll('div, span, p')).filter((el) => {
+    if (el.closest(skip) || el.children.length > 0) return false;
+    const t = el.textContent.trim();
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && (t === '...' || t === '•••' || t === '…');
+  });
+  if (textDots.length) {
+    textDots.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+    return textDots[0];
   }
 
   return null;
@@ -468,14 +484,12 @@ export function setup(ctx) {
       return;
     }
 
-    // If native dots were removed (e.g. text started streaming), clean up our replacement
     if (hiddenNativeEl && !hiddenNativeEl.isConnected) {
       clearInlineIndicator();
     }
 
     const style = getEffectiveStyle(activeCharName);
 
-    // Already mounted in the right spot—just refresh its content
     if (hiddenNativeEl && inlineEl?.isConnected) {
       inlineEl.innerHTML = buildIndicatorHtml(activeCharName, style);
       return;
@@ -494,7 +508,6 @@ export function setup(ctx) {
     hiddenNativeEl.insertAdjacentElement('afterend', inlineEl);
   }
 
-  // Watch DOM while generating so we catch the "..." the instant it renders
   const observer = new MutationObserver(() => {
     if (isGenerating && config.enabled) {
       mountInlineIndicator();
